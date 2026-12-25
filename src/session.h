@@ -46,6 +46,9 @@ struct Session {
 	void stepOut();
 	void runTo(uint16_t addr);
 	void reset();
+
+	/* The whole machine was replaced by another one */
+	void replaced(const char *reason);
 };
 
 #endif /* ZAKSIM_SESSION_H_ */

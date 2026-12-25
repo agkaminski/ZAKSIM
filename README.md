@@ -94,7 +94,8 @@ instruction.
   same as `OUT`.
 - **Values** that have changed since the last stop are red. Click a register to change it.
 - **Breakpoints** stop on execution, on reads and writes of memory (logical or physical, ranges
-  too, also by DMA), on I/O, on interrupts and on undefined opcodes. A condition can be added,
+  too, also by DMA), on I/O, on interrupts, on undefined opcodes and on HALT
+  with interrupts disabled. A condition can be added,
   e.g. `c == 37 && [hl] != 0`. Numbers are hexadecimal, `[x]` is a byte of the logical memory,
   `data` and `addr` describe the access.
 - **Symbols** are loaded from `.map` and `.noi` files of SDCC, or from lines like
@@ -114,7 +115,27 @@ the real time. With `--type`, `--text`, `--screenshot` and serial ports it can t
 
     build/zaksim --headless --speed 0 --seconds 15 --floppy disk.img --usb stdio --text eprom.bin
 
-`--break` works here as well: the simulation ends there and the reason is printed.
+`--break` works here as well: the simulation ends there and the reason is printed. More options
+for tests:
+
+- `--stop-on-halt` stops when the CPU executes HALT with interrupts disabled. Nothing but reset
+  can wake it up then, so usually it's a panic of the system. In the debugger it's one of the
+  events of breakpoints.
+- `--dump` prints registers, MMU, code at PC, the stack and callers to the standard error at the
+  end, with names if `--symbols` are given.
+- `--random-ram SEED` fills RAM and VRAM with random data at the start, like on the hardware. The
+  same number gives the same data, so a run can be repeated.
+- `--save-state FILE` saves the whole computer at the end and `--load-state FILE` continues from
+  there, e.g. to boot the system only once:
+
+      zaksim --headless --speed 0 --seconds 22 --floppy disk.img --save-state booted.zakstate eprom.bin
+      zaksim --headless --speed 0 --seconds 5 --load-state booted.zakstate --usb stdio
+
+A state has everything but the contents of disks. The same image files are used after loading,
+or others of the same size, if they are given in options. Remember that the system may have a part
+of the old disk in its memory. `--seconds` and `--type-at` are counted from the loading. The file can
+be loaded only by the same version of the simulator. States can be also saved and loaded in the
+`Machine` menu.
 
 ## Tests
 
@@ -142,6 +163,7 @@ speed: a program that is too slow gets an overrun, like on the hardware.
 | `src/z180.c`, `src/z180_io.c` | CPU with MMU, on-chip devices                 |
 | `src/machine.c`               | the whole computer, decoders                  |
 | `src/vga.c`, `ay.c`, `pio.c`, `keyboard.c`, `fdc.c`, `cf.c`, `serial.c` | devices |
+| `src/state.c`                 | saved states                                  |
 | `src/debug.c`, `disasm.c`     | debugger, without the user interface          |
 | `src/gui.cpp`, `panels*.cpp`  | windows                                       |
 
@@ -168,7 +190,7 @@ Simplifications and things that documents don't specify:
   the last sector given in the command, with the End of Cylinder error, like on the hardware.
 - Times of CF operations are approximate and its geometry (CHS) is made from its size.
 - External signals of PIO are pulled up, they can be changed in the debugger.
-- RAM is cleared at the start, on the hardware its contents are random.
+- RAM is cleared at the start, on the hardware its contents are random (see `--random-ram`).
 
 ## License
 

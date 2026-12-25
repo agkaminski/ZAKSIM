@@ -289,6 +289,27 @@ void machine_init(struct machine *m, enum machine_type type, enum keyboard_layou
 	machine_reset(m);
 }
 
+static void machine_fill(uint8_t *mem, size_t size, uint64_t *state)
+{
+	/* splitmix64 */
+	for (size_t i = 0; i < size; i += 8) {
+		uint64_t x = *state += 0x9e3779b97f4a7c15u;
+
+		x = (x ^ x >> 30) * 0xbf58476d1ce4e5b9u;
+		x = (x ^ x >> 27) * 0x94d049bb133111ebu;
+		x ^= x >> 31;
+		for (unsigned j = 0; j < 8; ++j) {
+			mem[i + j] = (uint8_t)(x >> (8 * j));
+		}
+	}
+}
+
+void machine_randomize(struct machine *m, uint64_t seed)
+{
+	machine_fill(m->ram, sizeof(m->ram), &seed);
+	machine_fill(m->vga.mem, sizeof(m->vga.mem), &seed);
+}
+
 void machine_destroy(struct machine *m)
 {
 	for (unsigned i = 0; i < FDC_DRIVES; ++i) {

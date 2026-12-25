@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "disasm.h"
 #include "machine.h"
@@ -19,7 +20,8 @@ enum debug_event {
 	debug_memoryRead, debug_memoryWrite, debug_memoryAccess,
 	debug_ioRead, debug_ioWrite, debug_ioAccess,
 	debug_interrupt, /* address is enum z180_irq, 0 - any */
-	debug_trap       /* undefined opcode */
+	debug_trap,      /* undefined opcode */
+	debug_halt       /* HALT with interrupts disabled, only reset or NMI can end it */
 };
 
 struct debug_breakpoint {
@@ -119,6 +121,9 @@ const char *debug_portName(const struct machine *m, uint8_t port);
 
 /* Look for return addresses on the stack. It's a guess, but usually right. */
 unsigned debug_callers(const struct debug *d, struct debug_caller *out, unsigned max);
+
+/* Write registers, MMU, code at PC and the stack in a readable form */
+void debug_dump(const struct debug *d, FILE *out);
 
 /* Symbols from SDCC and other tools: .map, .noi or lines with an address and a name */
 bool debug_loadSymbols(struct debug *d, const char *path, char *error, unsigned errorSize);

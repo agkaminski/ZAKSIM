@@ -16,7 +16,7 @@ struct gui_options {
 	bool paused;   /* begin in the debugger */
 	bool mute;
 	bool readOnly; /* for images inserted later */
-	const char *rom;       /* NULL - none was loaded */
+	bool hasRom;   /* EPROM was loaded */
 	const char *serial[2]; /* connections made already, may be NULL */
 	gui_poll_t poll;
 };

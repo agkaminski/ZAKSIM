@@ -733,6 +733,41 @@ static void test_debug(void)
 	debug_destroy(&d);
 }
 
+static void test_halt(void)
+{
+	static const uint8_t dead[] = { 0xf3, 0x76 }, waits[] = { 0xfb, 0x76, 0x18, 0xfd };
+	static struct machine other;
+	static struct debug d;
+
+	machine_init(&other, machine_zak180, keyboard_63);
+	debug_init(&d, &other);
+	debug_add(&d, debug_halt, false, 0, 0);
+
+	memcpy(other.rom, waits, sizeof(waits));
+	debug_continue(&d);
+	CHECK_EQ(debug_run(&d, 100000), 0);
+	CHECK_EQ(other.cpu.halted, 1);
+
+	memcpy(other.rom, dead, sizeof(dead));
+	machine_reset(&other);
+	CHECK_EQ(debug_run(&d, 100000), 1);
+	CHECK_EQ(other.cpu.pc, 2);
+	CHECK_EQ(d.breakpoints[0].hits, 1);
+	debug_continue(&d);
+	CHECK_EQ(debug_run(&d, 100000), 0);
+
+	/* The seed repeats contents of RAM */
+	machine_randomize(&other, 5);
+	memcpy(m.ram, other.ram, sizeof(m.ram));
+	machine_randomize(&other, 6);
+	CHECK_EQ(memcmp(m.ram, other.ram, sizeof(m.ram)) != 0, 1);
+	machine_randomize(&other, 5);
+	CHECK_EQ(memcmp(m.ram, other.ram, sizeof(m.ram)), 0);
+
+	debug_destroy(&d);
+	machine_destroy(&other);
+}
+
 int main(void)
 {
 	machine_init(&m, machine_zak180, keyboard_63);
@@ -744,6 +779,7 @@ int main(void)
 	test_floppy();
 	test_cf();
 	test_debug();
+	test_halt();
 	machine_destroy(&m);
 
 	return test_failed;

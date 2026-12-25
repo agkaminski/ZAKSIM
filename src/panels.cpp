@@ -962,7 +962,7 @@ void Panels::callStack()
 
 static const char *const eventNames[] = {
 	"Execute", "Memory read", "Memory write", "Memory access", "I/O read", "I/O write", "I/O access", "Interrupt",
-	"Undefined opcode"
+	"Undefined opcode", "HALT with interrupts off"
 };
 
 static const char *const irqNames[] = {
@@ -1044,7 +1044,7 @@ void Panels::breakpoints()
 		if (b->event == debug_interrupt) {
 			TextUnformatted((b->from < IM_ARRAYSIZE(irqNames)) ? irqNames[b->from] : "?");
 		}
-		else if (b->event != debug_trap) {
+		else if (b->event != debug_trap && b->event != debug_halt) {
 			int digits = isIo(b->event) ? 2 : b->physical ? 5 : 4;
 
 			if (b->from == b->to) {

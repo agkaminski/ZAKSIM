@@ -16,6 +16,7 @@
 
 extern "C" {
 #include "gui.h"
+#include "state.h"
 
 extern const unsigned char gui_font[];
 extern const unsigned int gui_fontSize;
@@ -34,7 +35,7 @@ extern const unsigned int gui_fontSize;
 #define SOUND_MAX  (AY_RATE * 150 / 1000)
 
 /* Files chosen in dialogs */
-enum class File { rom, floppy0, floppy1, cf, symbols, screenshot, memory };
+enum class File { rom, floppy0, floppy1, cf, symbols, screenshot, memory, loadState, saveState };
 
 struct Window {
 	SDL_Window *window = nullptr;
@@ -194,7 +195,7 @@ void Window::close()
 Gui::Gui(struct debug *debug, const struct gui_options *o) : session(debug), panels(session), m(debug->m), options(o),
 	speed(o->speed), mute(o->mute), readOnly(o->readOnly)
 {
-	session.hasRom = o->rom != nullptr;
+	session.hasRom = o->hasRom;
 	session.paused = o->paused;
 	for (unsigned i = 0; i < 2; ++i) {
 		connection[i] = (o->serial[i] != nullptr) ? o->serial[i] : "none";
@@ -324,6 +325,7 @@ void Gui::ask(File what)
 	static const SDL_DialogFileFilter disk[] = { { "Disk images", "img;ima;bin;raw" }, { "All files", "*" } };
 	static const SDL_DialogFileFilter symbols[] = { { "Symbols", "map;noi;sym" }, { "All files", "*" } };
 	static const SDL_DialogFileFilter picture[] = { { "PNG images", "png" } };
+	static const SDL_DialogFileFilter state[] = { { "Saved states", "zakstate" }, { "All files", "*" } };
 	static const SDL_DialogFileFilter binary[] = { { "Binary files", "bin" } };
 	SDL_Window *parent = (what == File::symbols || what == File::memory) ? debugger.window : monitor.window;
 	Chosen *data = new Chosen{ this, what };
@@ -337,6 +339,12 @@ void Gui::ask(File what)
 			break;
 		case File::screenshot:
 			SDL_ShowSaveFileDialog(onChosen, data, parent, picture, 1, "screenshot.png");
+			break;
+		case File::loadState:
+			SDL_ShowOpenFileDialog(onChosen, data, parent, state, 2, nullptr, false);
+			break;
+		case File::saveState:
+			SDL_ShowSaveFileDialog(onChosen, data, parent, state, 2, "machine.zakstate");
 			break;
 		case File::memory:
 			SDL_ShowSaveFileDialog(onChosen, data, parent, binary, 1, "memory.bin");
@@ -371,6 +379,18 @@ void Gui::chosen(File what, const char *path)
 			break;
 		case File::symbols:
 			ok = debug_loadSymbols(session.d, path, message, sizeof(message));
+			break;
+		case File::loadState: {
+			struct state_disks disks = { { nullptr, nullptr }, nullptr, readOnly };
+
+			ok = state_load(m, path, true, &disks, message, sizeof(message));
+			if (ok) {
+				session.replaced("state loaded");
+			}
+			break;
+		}
+		case File::saveState:
+			ok = state_save(m, path, message, sizeof(message));
 			break;
 		case File::screenshot: {
 			SDL_Surface *surface = SDL_CreateSurface(VGA_WIDTH, VGA_HEIGHT, SDL_PIXELFORMAT_RGB24);
@@ -423,6 +443,9 @@ void Gui::drop(const char *path)
 	}
 	else if (SDL_strcasecmp(extension.c_str(), "bin") == 0 || SDL_strcasecmp(extension.c_str(), "rom") == 0) {
 		chosen(File::rom, path);
+	}
+	else if (SDL_strcasecmp(extension.c_str(), "zakstate") == 0) {
+		chosen(File::loadState, path);
 	}
 	else {
 		chosen((m->type == machine_zak180) ? File::floppy1 : File::cf, path);
@@ -510,6 +533,13 @@ void Gui::menu()
 		}
 		if (ImGui::MenuItem("Sound", nullptr, !mute)) {
 			mute = !mute;
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("Load state...")) {
+			ask(File::loadState);
+		}
+		if (ImGui::MenuItem("Save state...", nullptr, false, session.hasRom)) {
+			ask(File::saveState);
 		}
 		ImGui::Separator();
 		if (ImGui::MenuItem("Quit")) {

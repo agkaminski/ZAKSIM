@@ -11,6 +11,8 @@
 
 #include "debug.h"
 
+#define DEBUG_CALLERS 16 /* shown in a dump */
+
 /* ---------- Memory and names ---------- */
 
 uint8_t debug_peek(const struct debug *d, uint16_t addr)
@@ -411,14 +413,15 @@ static bool debug_atBreakpoint(struct debug *d)
 	return false;
 }
 
-static bool debug_afterStep(struct debug *d, uint32_t traps)
+static bool debug_afterStep(struct debug *d, uint32_t traps, bool wasHalted)
 {
 	static const char *const names[] = {
 		"", "NMI", "INT0", "INT1", "INT2", "PRT0", "PRT1", "DMA0", "DMA1", "CSI/O", "ASCI0", "ASCI1"
 	};
 	const struct z180 *cpu = &d->m->cpu;
+	bool dead = cpu->halted && !wasHalted && !cpu->ief1;
 
-	if (cpu->accepted == z180_irqNone && cpu->traps == traps) {
+	if (cpu->accepted == z180_irqNone && cpu->traps == traps && !dead) {
 		return false;
 	}
 	for (unsigned i = 0; i < d->count; ++i) {
@@ -434,6 +437,10 @@ static bool debug_afterStep(struct debug *d, uint32_t traps)
 		}
 		if (b->event == debug_trap && cpu->traps != traps && debug_check(d, b)) {
 			snprintf(d->reason, sizeof(d->reason), "breakpoint %u, undefined opcode", i + 1);
+			return true;
+		}
+		if (b->event == debug_halt && dead && debug_check(d, b)) {
+			snprintf(d->reason, sizeof(d->reason), "breakpoint %u, HALT with interrupts disabled", i + 1);
 			return true;
 		}
 	}
@@ -528,6 +535,7 @@ bool debug_run(struct debug *d, unsigned cycles)
 	d->hit = false;
 	while (!stop && cpu->cycles < end) {
 		uint32_t traps = cpu->traps;
+		bool wasHalted = cpu->halted;
 		bool idle = cpu->halted || cpu->sleeping, returned = false;
 
 		if (!d->resume && !idle && debug_atBreakpoint(d)) {
@@ -544,7 +552,7 @@ bool debug_run(struct debug *d, unsigned cycles)
 		cpu->accepted = z180_irqNone;
 		z180_step(cpu);
 		returned = returned && cpu->accepted == z180_irqNone;
-		stop = debug_afterStep(d, traps) || d->hit || debug_reached(d, returned);
+		stop = debug_afterStep(d, traps, wasHalted) || d->hit || debug_reached(d, returned);
 	}
 	machine_run(d->m, 0); /* finish the work of devices */
 
@@ -577,6 +585,89 @@ unsigned debug_callers(const struct debug *d, struct debug_caller *out, unsigned
 	}
 
 	return count;
+}
+
+void debug_dump(const struct debug *d, FILE *out)
+{
+	const struct machine *m = d->m;
+	const struct z180 *cpu = &m->cpu;
+	const uint8_t f = cpu->r[z180_F];
+	const unsigned areas[4] = { 0, (cpu->cbar & 0xfu) << 12, (cpu->cbar >> 4) << 12, 0x10000 };
+	static const char *const areaNames[3] = { "Common 0", "Bank", "Common 1" };
+	struct debug_caller callers[DEBUG_CALLERS];
+	unsigned count = debug_callers(d, callers, DEBUG_CALLERS);
+	unsigned addr;
+	char name[128];
+
+	debug_format(d, cpu->pc, name, sizeof(name));
+	fprintf(out, "PC   %04X  physical %05X%s%s\n", cpu->pc, z180_translate(cpu, cpu->pc),
+		(name[0] != '\0') ? "  " : "", name);
+	fprintf(out, "SP   %04X  physical %05X\n", cpu->sp, z180_translate(cpu, cpu->sp));
+	fprintf(out, "AF   %04X  BC   %04X  DE   %04X  HL   %04X  IX   %04X  IY   %04X\n", z180_af(cpu), z180_bc(cpu),
+		z180_de(cpu), z180_hl(cpu), cpu->ix, cpu->iy);
+	fprintf(out, "AF'  %02X%02X  BC'  %02X%02X  DE'  %02X%02X  HL'  %02X%02X  I    %02X    R    %02X\n",
+		cpu->alt[z180_A], cpu->alt[z180_F], cpu->alt[z180_B], cpu->alt[z180_C], cpu->alt[z180_D], cpu->alt[z180_E],
+		cpu->alt[z180_H], cpu->alt[z180_L], cpu->i, cpu->refresh);
+	fprintf(out, "Flags %c%c%c%c%c%c  IM %u  IFF1 %d  IFF2 %d  %s\n", (f & Z180_SF) ? 'S' : '-', (f & Z180_ZF) ? 'Z' : '-',
+		(f & Z180_HF) ? 'H' : '-', (f & Z180_PF) ? 'P' : '-', (f & Z180_NF) ? 'N' : '-', (f & Z180_CF) ? 'C' : '-',
+		cpu->im, cpu->ief1, cpu->ief2, cpu->sleeping ? "SLP" : cpu->halted ? "HALT" : "running");
+	fprintf(out, "Cycle %llu, %.6f s\n", (unsigned long long)cpu->cycles, (double)cpu->cycles / MACHINE_HZ);
+
+	fprintf(out, "\nMMU  CBAR %02X  BBR %02X  CBR %02X  ROM %s\n", cpu->cbar, cpu->bbr, cpu->cbr, m->romOn ? "on" : "off");
+	for (unsigned i = 0; i < 3; ++i) {
+		if (areas[i] < areas[i + 1]) {
+			fprintf(out, "  %-8s  %04X-%04X  %05X-%05X\n", areaNames[i], areas[i], areas[i + 1] - 1,
+				z180_translate(cpu, (uint16_t)areas[i]), z180_translate(cpu, (uint16_t)(areas[i + 1] - 1)));
+		}
+	}
+
+	fputs("\nCode\n", out);
+	addr = cpu->pc;
+	if (cpu->halted && addr != 0) {
+		--addr; /* PC is already after HALT */
+	}
+	for (unsigned i = 0; i < 8 && addr <= 0xffff; ++i) {
+		struct disasm code;
+		char bytes[16] = "";
+
+		debug_disasm(d, (uint16_t)addr, &code);
+		for (unsigned j = 0; j < code.length; ++j) {
+			snprintf(bytes + 3 * j, sizeof(bytes) - 3 * j, "%02X ", code.bytes[j]);
+		}
+		name[0] = '\0';
+		if (code.hasPort) {
+			snprintf(name, sizeof(name), "%s", debug_portName(m, (uint8_t)code.address));
+		}
+		else if (code.hasAddress) {
+			debug_format(d, code.address, name, sizeof(name));
+		}
+		fprintf(out, "%c %04X  %-12s %-*s%s%s\n", (addr == cpu->pc) ? '>' : ' ', addr, bytes,
+			(name[0] != '\0') ? 24 : 0, code.text, (name[0] != '\0') ? "; " : "", name);
+		addr += code.length;
+	}
+
+	fputs("\nStack\n", out);
+	addr = cpu->sp;
+	for (unsigned i = 0; i < 16 && addr < 0xffff; ++i, addr += 2) {
+		uint16_t data = (uint16_t)(debug_peek(d, (uint16_t)addr) | debug_peek(d, (uint16_t)(addr + 1)) << 8);
+
+		name[0] = '\0';
+		for (unsigned j = 0; j < count; ++j) {
+			if (callers[j].sp == addr) {
+				debug_format(d, data, name, sizeof(name));
+			}
+		}
+		fprintf(out, "  %04X  %04X%s%s\n", addr, data, (name[0] != '\0') ? "  " : "", name);
+	}
+
+	fputs("\nCalls, found by looking for return addresses on the stack\n", out);
+	for (unsigned i = 0; i < count; ++i) {
+		char target[128];
+
+		debug_format(d, callers[i].ret, name, sizeof(name));
+		debug_format(d, callers[i].target, target, sizeof(target));
+		fprintf(out, "  %04X  %-32s called %04X  %s\n", callers[i].ret, name, callers[i].target, target);
+	}
 }
 
 /* ---------- Symbols ---------- */

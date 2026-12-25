@@ -108,3 +108,16 @@ void Session::reset()
 		stopped();
 	}
 }
+
+void Session::replaced(const char *reason)
+{
+	hasRom = true;
+	hasBefore = false;
+	if (paused) {
+		snprintf(d->reason, sizeof(d->reason), "%s", reason);
+		stopped();
+	}
+	else {
+		debug_continue(d);
+	}
+}

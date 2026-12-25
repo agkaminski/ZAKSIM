@@ -9,6 +9,7 @@
 #include "debug.h"
 #include "fat12.h"
 #include "machine.h"
+#include "state.h"
 #include "test.h"
 
 static struct machine m;
@@ -97,12 +98,14 @@ static bool onScreen(const char *text)
 	return false;
 }
 
+static char disk[] = "/tmp/zaksim-XXXXXX";
+
 static void test_boot(char *argv[])
 {
 	static struct fat12 fat;
-	char path[] = "/tmp/zaksim-XXXXXX", error[256];
+	char error[256];
 	unsigned boot, bin;
-	int fd = mkstemp(path);
+	int fd = mkstemp(disk);
 
 	fat12_init(&fat);
 	boot = fat12_mkdir(&fat, "BOOT       ");
@@ -114,17 +117,16 @@ static void test_boot(char *argv[])
 	addFile(&fat, bin, "ZESH    ZEX", argv[5]);
 	addFile(&fat, bin, "HELLO   ZEX", argv[6]);
 	if (fd < 0 || write(fd, fat.data, sizeof(fat.data)) != sizeof(fat.data)) {
-		perror(path);
+		perror(disk);
 		exit(1);
 	}
 	close(fd);
 
 	if (!machine_loadRom(&m, argv[1], error, sizeof(error)) ||
-			!fdc_insert(&m.fdc, 1, path, false, error, sizeof(error))) {
+			!fdc_insert(&m.fdc, 1, disk, false, error, sizeof(error))) {
 		fprintf(stderr, "%s\n", error);
 		exit(1);
 	}
-	unlink(path);
 
 	expect("ZAK180 Bootloader rev", 1);
 	expect("Loading the kernel image...", 5);
@@ -205,6 +207,57 @@ static void test_debugger(void)
 	CHECK_EQ(m.cpu.bus.watch == NULL, 1);
 }
 
+static void runTo(uint64_t cycles)
+{
+	while (m.cpu.cycles < cycles) {
+		z180_step(&m.cpu);
+	}
+	machine_sync(&m);
+}
+
+static void test_state(void)
+{
+	static struct machine first;
+	char path[] = "/tmp/zaksim-XXXXXX", error[256] = "";
+	struct state_disks disks = { { NULL, disk }, NULL, false };
+	uint64_t end;
+
+	close(mkstemp(path));
+
+	/* The same future after loading, whatever has happened in the meantime */
+	CHECK_EQ(state_save(&m, path, error, sizeof(error)), 1);
+	end = m.cpu.cycles + 11 * (uint64_t)MACHINE_HZ;
+	runTo(end);
+	memcpy(&first, &m, sizeof(m));
+	machine_reset(&m);
+	machine_randomize(&m, 2);
+	runTo(m.cpu.cycles + MACHINE_HZ);
+
+	CHECK_EQ(state_load(&m, path, true, &disks, error, sizeof(error)), 1);
+	CHECK_EQ(m.debug == &d, 1);
+	runTo(end);
+	CHECK_EQ(m.cpu.cycles, first.cpu.cycles);
+	CHECK_EQ(m.cpu.pc, first.cpu.pc);
+	CHECK_EQ(memcmp(m.ram, first.ram, sizeof(m.ram)), 0);
+	CHECK_EQ(memcmp(&m.vga, &first.vga, sizeof(m.vga)), 0);
+	CHECK_EQ(memcmp(&m.ay, &first.ay, sizeof(m.ay)), 0);
+	CHECK_EQ(m.fdc.now, first.fdc.now);
+	CHECK_EQ(memcmp(m.cpu.r, first.cpu.r, sizeof(m.cpu.r)), 0);
+
+	/* Files that can't be loaded don't change anything */
+	m.type = machine_zak181;
+	CHECK_EQ(state_load(&m, path, true, &disks, error, sizeof(error)), 0);
+	m.type = machine_zak180;
+	disks.cf = disk;
+	CHECK_EQ(state_load(&m, path, true, &disks, error, sizeof(error)), 0);
+	CHECK_EQ(state_load(&m, disk, true, NULL, error, sizeof(error)), 0);
+	CHECK_EQ(truncate(path, 100000), 0);
+	CHECK_EQ(state_load(&m, path, true, NULL, error, sizeof(error)), 0);
+	CHECK_EQ(m.cpu.cycles, first.cpu.cycles);
+	CHECK_EQ(image_isOpen(&m.fdc.drive[1].image), 1);
+	unlink(path);
+}
+
 int main(int argc, char *argv[])
 {
 	if (argc != 7) {
@@ -217,12 +270,16 @@ int main(int argc, char *argv[])
 	m.cpu.bus.tx = testTx;
 	debug_init(&d, &m);
 
+	machine_randomize(&m, 1); /* the system can't depend on zeros in RAM */
 	test_boot(argv);
+	test_state();
 	test_shell();
 	test_debugger();
 
 	debug_destroy(&d);
 	machine_destroy(&m);
+
+	unlink(disk);
 
 	return test_failed;
 }

@@ -31,12 +31,24 @@ add_library(machine STATIC
 	src/machine.c
 	src/pio.c
 	src/serial.c
+	src/state.c
 	src/vga.c
 	src/z180.c
 	src/z180_io.c
 	${FONT_C}
 )
 target_include_directories(machine PUBLIC src)
+
+# A saved state is a copy of structures, so it depends on headers that define them
+set(LAYOUT)
+foreach(NAME ay cf fdc image keyboard machine pio serial vga z180)
+	set(HEADER ${CMAKE_CURRENT_SOURCE_DIR}/src/${NAME}.h)
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${HEADER})
+	file(SHA256 ${HEADER} SUM)
+	string(APPEND LAYOUT ${SUM})
+endforeach()
+string(SHA256 LAYOUT "${LAYOUT}")
+set_property(SOURCE src/state.c APPEND PROPERTY COMPILE_DEFINITIONS STATE_LAYOUT="${LAYOUT}")
 target_compile_options(machine PRIVATE -Wall -Wextra)
 
 add_executable(zaksim src/main.c)

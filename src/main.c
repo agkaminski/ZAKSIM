@@ -11,6 +11,7 @@
 
 #include "debug.h"
 #include "machine.h"
+#include "state.h"
 
 #ifdef ZAKSIM_GUI
 #include "gui.h"
@@ -32,6 +33,7 @@ static struct {
 	unsigned breakpointsCount;
 	const char *typed;
 	const char *screenshot;
+	const char *loadState, *saveState;
 	enum keyboard_layout layout;
 	double speed;
 	double seconds;
@@ -42,10 +44,15 @@ static struct {
 	bool mute;
 	bool headless;
 	bool text;
+	bool dump;
+	bool stopOnHalt;
+	bool randomRam;
+	uint64_t seed;
 } options = { .speed = 1, .typeAt = 2 };
 
 static volatile sig_atomic_t interrupted;
 
+static uint64_t started; /* cycles at the beginning, not 0 in a loaded state */
 static uint64_t nextKey;
 static bool keyDown;
 
@@ -72,11 +79,16 @@ static void usage(FILE *out)
 		"  --debug             open the debugger and wait before the first instruction\n"
 		"  --break ADDRESS     add a breakpoint: XXXX - logical, pXXXXX - physical address\n"
 		"  --symbols FILE      load symbols (.map, .noi, .sym)\n"
+		"  --stop-on-halt      add a breakpoint on HALT with interrupts disabled\n"
+		"  --random-ram SEED   random contents of RAM at the start, the same for the same number\n"
+		"  --load-state FILE   continue from a saved state, instead of EPROM\n"
+		"  --save-state FILE   save the state at the end\n"
 		"  --type TEXT         type the text after the start, \\n is Enter\n"
 		"  --type-at SECONDS   when to start typing (default 2)\n"
 		"  --seconds N         stop after N seconds of the simulated time\n"
 		"  --headless          don't open the window, requires --seconds\n"
 		"  --text              print the text from the screen at the end\n"
+		"  --dump              print registers, MMU, code and the stack at the end (to stderr)\n"
 		"  --screenshot FILE   save the screen at the end (BMP)\n"
 		"  --help              show this help\n",
 		out);
@@ -111,7 +123,8 @@ static int parseOptions(int argc, char *argv[])
 {
 	enum { opt_machine = 1, opt_floppy, opt_floppy0, opt_cf, opt_readOnly, opt_font, opt_usb, opt_rs232, opt_keyboard,
 		opt_speed, opt_scale, opt_mute, opt_debug, opt_break, opt_symbols, opt_type, opt_typeAt, opt_seconds,
-		opt_headless, opt_text, opt_screenshot, opt_help };
+		opt_headless, opt_text, opt_screenshot, opt_help,
+		opt_stopOnHalt, opt_randomRam, opt_loadState, opt_saveState, opt_dump };
 	static const struct option list[] = {
 		{ "machine", required_argument, NULL, opt_machine },
 		{ "floppy", required_argument, NULL, opt_floppy },
@@ -134,6 +147,11 @@ static int parseOptions(int argc, char *argv[])
 		{ "headless", no_argument, NULL, opt_headless },
 		{ "text", no_argument, NULL, opt_text },
 		{ "screenshot", required_argument, NULL, opt_screenshot },
+		{ "stop-on-halt", no_argument, NULL, opt_stopOnHalt },
+		{ "random-ram", required_argument, NULL, opt_randomRam },
+		{ "load-state", required_argument, NULL, opt_loadState },
+		{ "save-state", required_argument, NULL, opt_saveState },
+		{ "dump", no_argument, NULL, opt_dump },
 		{ "help", no_argument, NULL, opt_help },
 		{ NULL, 0, NULL, 0 }
 	};
@@ -215,6 +233,29 @@ static int parseOptions(int argc, char *argv[])
 			case opt_screenshot:
 				options.screenshot = optarg;
 				break;
+			case opt_stopOnHalt:
+				options.stopOnHalt = true;
+				break;
+			case opt_randomRam: {
+				char *end;
+
+				options.randomRam = true;
+				options.seed = strtoull(optarg, &end, 0);
+				if (*optarg == '\0' || *end != '\0') {
+					fprintf(stderr, "Invalid number '%s'\n", optarg);
+					ok = false;
+				}
+				break;
+			}
+			case opt_loadState:
+				options.loadState = optarg;
+				break;
+			case opt_saveState:
+				options.saveState = optarg;
+				break;
+			case opt_dump:
+				options.dump = true;
+				break;
 			case opt_help:
 				usage(stdout);
 				return 0;
@@ -227,7 +268,7 @@ static int parseOptions(int argc, char *argv[])
 		return 2;
 	}
 
-	if (argc - optind > 1 || (options.headless && argc == optind)) {
+	if (argc - optind > 1 || (options.headless && argc == optind && options.loadState == NULL)) {
 		usage(stderr);
 		return 2;
 	}
@@ -247,11 +288,17 @@ static int parseOptions(int argc, char *argv[])
 		fputs("--debug requires the window\n", stderr);
 		return 2;
 	}
-	if (options.type == machine_zak180 && options.cf != NULL) {
+	if (options.loadState != NULL) {
+		if (options.rom != NULL || options.randomRam) {
+			fputs("EPROM and RAM are a part of the state, they can't be used with --load-state\n", stderr);
+			return 2;
+		}
+	}
+	else if (options.type == machine_zak180 && options.cf != NULL) {
 		fputs("ZAK180 has no CF card, use --machine zak181\n", stderr);
 		return 2;
 	}
-	if (options.type == machine_zak181 && (options.floppy[0] != NULL || options.floppy[1] != NULL)) {
+	else if (options.type == machine_zak181 && (options.floppy[0] != NULL || options.floppy[1] != NULL)) {
 		fputs("ZAK181 has no floppy drives, use --cf\n", stderr);
 		return 2;
 	}
@@ -269,18 +316,30 @@ static bool setUp(struct machine *m, struct debug *debug)
 	char error[512];
 	bool ok = true;
 
+	if (options.randomRam) {
+		machine_randomize(m, options.seed);
+	}
+	if (options.loadState != NULL) {
+		const struct state_disks disks = {
+			.floppy = { options.floppy[0], options.floppy[1] },
+			.cf = options.cf,
+			.readOnly = options.readOnly
+		};
+
+		ok = state_load(m, options.loadState, false, &disks, error, sizeof(error));
+	}
 	if (options.rom != NULL) {
 		ok = machine_loadRom(m, options.rom, error, sizeof(error));
 	}
 	if (ok && options.font != NULL) {
 		ok = machine_loadFont(m, options.font, error, sizeof(error));
 	}
-	for (unsigned i = 0; ok && i < FDC_DRIVES; ++i) {
+	for (unsigned i = 0; ok && options.loadState == NULL && i < FDC_DRIVES; ++i) {
 		if (options.floppy[i] != NULL) {
 			ok = fdc_insert(&m->fdc, i, options.floppy[i], options.readOnly, error, sizeof(error));
 		}
 	}
-	if (ok && options.cf != NULL) {
+	if (ok && options.loadState == NULL && options.cf != NULL) {
 		ok = cf_insert(&m->cf, options.cf, options.readOnly, error, sizeof(error));
 	}
 	for (unsigned i = 0; ok && i < options.symbolsCount; ++i) {
@@ -291,6 +350,10 @@ static bool setUp(struct machine *m, struct debug *debug)
 		if (!ok) {
 			snprintf(error, sizeof(error), "Invalid address of a breakpoint '%s'", options.breakpoints[i]);
 		}
+	}
+	if (ok && options.stopOnHalt) {
+		ok = debug_add(debug, debug_halt, false, 0, 0) != NULL;
+		snprintf(error, sizeof(error), "Too many breakpoints");
 	}
 	if (!ok) {
 		fprintf(stderr, "%s\n", error);
@@ -337,7 +400,7 @@ static bool poll(struct machine *m)
 	typeNext(m);
 
 	return !interrupted &&
-		(options.seconds == 0 || (double)m->cpu.cycles < options.seconds * MACHINE_HZ);
+		(options.seconds == 0 || (double)(m->cpu.cycles - started) < options.seconds * MACHINE_HZ);
 }
 
 static void put32(uint8_t *out, uint32_t value)
@@ -418,7 +481,7 @@ static void runHeadless(struct debug *debug)
 			double ahead;
 
 			clock_gettime(CLOCK_MONOTONIC, &now);
-			ahead = (double)m->cpu.cycles / (MACHINE_HZ * options.speed) -
+			ahead = (double)(m->cpu.cycles - started) / (MACHINE_HZ * options.speed) -
 				(double)(now.tv_sec - start.tv_sec) - (double)(now.tv_nsec - start.tv_nsec) / 1e9;
 			if (ahead > 0.001) {
 				struct timespec delay = { (time_t)ahead, (long)((ahead - (double)(time_t)ahead) * 1e9) };
@@ -457,7 +520,8 @@ int main(int argc, char *argv[])
 	signal(SIGINT, onSignal);
 	signal(SIGTERM, onSignal);
 
-	nextKey = (uint64_t)(options.typeAt * MACHINE_HZ);
+	started = machine.cpu.cycles;
+	nextKey = started + (uint64_t)(options.typeAt * MACHINE_HZ);
 
 #ifdef ZAKSIM_GUI
 	if (!options.headless) {
@@ -467,7 +531,7 @@ int main(int argc, char *argv[])
 			.paused = options.paused,
 			.mute = options.mute,
 			.readOnly = options.readOnly,
-			.rom = options.rom,
+			.hasRom = options.rom != NULL || options.loadState != NULL,
 			.serial = { options.serial[0], options.serial[1] },
 			.poll = poll
 		};
@@ -485,6 +549,18 @@ int main(int argc, char *argv[])
 	}
 	if (options.screenshot != NULL) {
 		ok = saveScreenshot(&machine.vga, options.screenshot) && ok;
+	}
+	if (options.dump) {
+		fflush(stdout);
+		debug_dump(&debug, stderr);
+	}
+	if (options.saveState != NULL) {
+		char error[512];
+
+		if (!state_save(&machine, options.saveState, error, sizeof(error))) {
+			fprintf(stderr, "%s\n", error);
+			ok = false;
+		}
 	}
 	debug_destroy(&debug);
 	machine_destroy(&machine);

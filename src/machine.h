@@ -57,6 +57,9 @@ void machine_init(struct machine *m, enum machine_type type, enum keyboard_layou
 
 void machine_destroy(struct machine *m);
 
+/* Fill RAM and VRAM as they are after the power is turned on. The seed makes it repeatable. */
+void machine_randomize(struct machine *m, uint64_t seed);
+
 /* Reset button */
 void machine_reset(struct machine *m);
 
