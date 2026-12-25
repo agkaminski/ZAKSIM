@@ -34,3 +34,15 @@ if(ZAKSIM_ZEXDOC)
 		add_test(NAME zexdoc_${PART} COMMAND cpm ${ZAKSIM_ZEXDOC} ${PART} 8)
 	endforeach()
 endif()
+
+# Exit codes for tests of software, the bootloader says that there is no disk
+function(add_exit_test NAME CODE)
+	add_test(NAME ${NAME} COMMAND sh -c "\"$@\"; test $? -eq ${CODE}" sh
+		$<TARGET_FILE:zaksim> --headless --speed 0 --seconds 2 ${ARGN}
+		${CMAKE_CURRENT_SOURCE_DIR}/zakos/bootloader.bin)
+endfunction()
+add_exit_test(expect_found 0 --expect NOTHING --expect Bootloader)
+add_exit_test(expect_missing 3 --expect NOTHING)
+add_exit_test(expect_failed 3 --expect initialisation --fail-on "Bootloader rev")
+add_exit_test(expect_no_failure 0 --fail-on NOTHING)
+add_exit_test(expect_breakpoint 3 --fail-on NOTHING --break 0000)

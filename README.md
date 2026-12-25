@@ -118,6 +118,14 @@ the real time. With `--type`, `--text`, `--screenshot` and serial ports it can t
 `--break` works here as well: the simulation ends there and the reason is printed. More options
 for tests:
 
+- `--expect TEXT` ends the simulation as soon as the computer sends the text by any of its serial
+  ports, with the exit code 0. If `--seconds` pass without it or a breakpoint stops the computer,
+  the exit code is 3. `--fail-on TEXT` is the opposite: this text means that the test has failed and
+  ends it with the code 3. Both can be used many times. The port doesn't have to be connected.
+
+      zaksim --headless --speed 0 --seconds 60 --floppy disk.img --stop-on-halt \
+          --expect "ALL TESTS PASSED" --fail-on "FAILED" eprom.bin
+
 - `--stop-on-halt` stops when the CPU executes HALT with interrupts disabled. Nothing but reset
   can wake it up then, so usually it's a panic of the system. In the debugger it's one of the
   events of breakpoints.
@@ -143,7 +151,7 @@ be loaded only by the same version of the simulator. States can be also saved an
 
 They check times of all instructions and on-chip devices of Z180, the other chips, a program
 for ZAK181 (colours, scrolling, CF card) and ZAKOS on ZAK180: from EPROM, through the kernel
-loaded from a floppy disk, to its shell.
+loaded from a floppy disk, to its shell. Exit codes of the program are checked too.
 
 - `-DZAKSIM_ZAKOS_DIR=<dir>` uses your own build of ZAKOS, see `tests/zakos/README.md`.
 - `-DZAKSIM_ZEXDOC=<file>` adds the Z80 instruction exerciser (`zexdoc.com`). It takes several

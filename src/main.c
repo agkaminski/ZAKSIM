@@ -19,6 +19,9 @@
 
 #define KEY_CYCLES (MACHINE_HZ / 20) /* 50 ms pressed, 50 ms released */
 #define MAX_ITEMS 16
+#define MAX_EXPECTED 256 /* length of a text */
+
+#define EXIT_TEST_FAILED 3
 
 static struct {
 	enum machine_type type;
@@ -31,6 +34,10 @@ static struct {
 	unsigned symbolsCount;
 	const char *breakpoints[MAX_ITEMS];
 	unsigned breakpointsCount;
+	const char *expected[MAX_ITEMS];
+	unsigned expectedCount;
+	const char *failures[MAX_ITEMS];
+	unsigned failuresCount;
 	const char *typed;
 	const char *screenshot;
 	const char *loadState, *saveState;
@@ -55,6 +62,9 @@ static volatile sig_atomic_t interrupted;
 static uint64_t started; /* cycles at the beginning, not 0 in a loaded state */
 static uint64_t nextKey;
 static bool keyDown;
+
+static enum { test_running, test_passed, test_failed } result;
+static void (*sendByte)(void *ctx, unsigned channel, uint8_t byte);
 
 static void usage(FILE *out)
 {
@@ -88,6 +98,8 @@ static void usage(FILE *out)
 		"  --seconds N         stop after N seconds of the simulated time\n"
 		"  --headless          don't open the window, requires --seconds\n"
 		"  --text              print the text from the screen at the end\n"
+		"  --expect TEXT       end when a serial port sends the text, exit code is 3 if it doesn't\n"
+		"  --fail-on TEXT      end with exit code 3 when a serial port sends the text\n"
 		"  --dump              print registers, MMU, code and the stack at the end (to stderr)\n"
 		"  --screenshot FILE   save the screen at the end (BMP)\n"
 		"  --help              show this help\n",
@@ -118,13 +130,24 @@ static bool addItem(const char **items, unsigned *count, const char *item)
 	return true;
 }
 
+static bool checkExpected(const char *text)
+{
+	if (*text == '\0' || strlen(text) > MAX_EXPECTED) {
+		fprintf(stderr, "Expected text has to have 1-%d characters\n", MAX_EXPECTED);
+		return false;
+	}
+
+	return true;
+}
+
 /* Returns -1 to continue, exit code otherwise */
 static int parseOptions(int argc, char *argv[])
 {
 	enum { opt_machine = 1, opt_floppy, opt_floppy0, opt_cf, opt_readOnly, opt_font, opt_usb, opt_rs232, opt_keyboard,
 		opt_speed, opt_scale, opt_mute, opt_debug, opt_break, opt_symbols, opt_type, opt_typeAt, opt_seconds,
 		opt_headless, opt_text, opt_screenshot, opt_help,
-		opt_stopOnHalt, opt_randomRam, opt_loadState, opt_saveState, opt_dump };
+		opt_stopOnHalt, opt_randomRam, opt_loadState, opt_saveState, opt_dump,
+		opt_expect, opt_failOn };
 	static const struct option list[] = {
 		{ "machine", required_argument, NULL, opt_machine },
 		{ "floppy", required_argument, NULL, opt_floppy },
@@ -151,6 +174,8 @@ static int parseOptions(int argc, char *argv[])
 		{ "random-ram", required_argument, NULL, opt_randomRam },
 		{ "load-state", required_argument, NULL, opt_loadState },
 		{ "save-state", required_argument, NULL, opt_saveState },
+		{ "expect", required_argument, NULL, opt_expect },
+		{ "fail-on", required_argument, NULL, opt_failOn },
 		{ "dump", no_argument, NULL, opt_dump },
 		{ "help", no_argument, NULL, opt_help },
 		{ NULL, 0, NULL, 0 }
@@ -252,6 +277,12 @@ static int parseOptions(int argc, char *argv[])
 				break;
 			case opt_saveState:
 				options.saveState = optarg;
+				break;
+			case opt_expect:
+				ok = checkExpected(optarg) && addItem(options.expected, &options.expectedCount, optarg);
+				break;
+			case opt_failOn:
+				ok = checkExpected(optarg) && addItem(options.failures, &options.failuresCount, optarg);
 				break;
 			case opt_dump:
 				options.dump = true;
@@ -393,13 +424,50 @@ static void typeNext(struct machine *m)
 	keyDown = !keyDown;
 }
 
+static bool endsWith(const char *data, size_t length, const char *const *texts, unsigned count)
+{
+	for (unsigned i = 0; i < count; ++i) {
+		size_t size = strlen(texts[i]);
+
+		if (size <= length && memcmp(data + length - size, texts[i], size) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* Everything sent by the computer goes through this function if there is a text to look for */
+static void watchByte(void *ctx, unsigned channel, uint8_t byte)
+{
+	static char data[2][4 * MAX_EXPECTED];
+	static size_t length[2];
+	char *line = data[channel];
+
+	sendByte(ctx, channel, byte);
+	if (length[channel] == sizeof(data[0])) {
+		length[channel] = MAX_EXPECTED;
+		memmove(line, line + sizeof(data[0]) - MAX_EXPECTED, MAX_EXPECTED);
+	}
+	line[length[channel]++] = (char)byte;
+
+	if (result == test_running) {
+		if (endsWith(line, length[channel], options.failures, options.failuresCount)) {
+			result = test_failed;
+		}
+		else if (endsWith(line, length[channel], options.expected, options.expectedCount)) {
+			result = test_passed;
+		}
+	}
+}
+
 static bool poll(struct machine *m)
 {
 	serial_poll(&m->line[0]);
 	serial_poll(&m->line[1]);
 	typeNext(m);
 
-	return !interrupted &&
+	return !interrupted && result == test_running &&
 		(options.seconds == 0 || (double)(m->cpu.cycles - started) < options.seconds * MACHINE_HZ);
 }
 
@@ -465,7 +533,8 @@ static void printText(const struct vga *vga)
 	}
 }
 
-static void runHeadless(struct debug *debug)
+/* Returns false if a breakpoint has stopped it */
+static bool runHeadless(struct debug *debug)
 {
 	struct machine *m = debug->m;
 	struct timespec start, now;
@@ -475,7 +544,7 @@ static void runHeadless(struct debug *debug)
 		if (debug_run(debug, MACHINE_HZ / 1000)) {
 			fprintf(stderr, "Stopped after %.6f s: %s, PC = %04X\n",
 				(double)m->cpu.cycles / MACHINE_HZ, debug->reason, m->cpu.pc);
-			return;
+			return false;
 		}
 		if (options.speed != 0) {
 			double ahead;
@@ -489,6 +558,8 @@ static void runHeadless(struct debug *debug)
 			}
 		}
 	} while (poll(m));
+
+	return true;
 }
 
 static void onSignal(int sig)
@@ -501,7 +572,7 @@ int main(int argc, char *argv[])
 {
 	static struct machine machine;
 	static struct debug debug;
-	bool ok = true;
+	bool ok = true, finished = true;
 	int ret = parseOptions(argc, argv);
 
 	if (ret >= 0) {
@@ -514,6 +585,11 @@ int main(int argc, char *argv[])
 		debug_destroy(&debug);
 		machine_destroy(&machine);
 		return 1;
+	}
+
+	if (options.expectedCount != 0 || options.failuresCount != 0) {
+		sendByte = machine.cpu.bus.tx;
+		machine.cpu.bus.tx = watchByte;
 	}
 
 	signal(SIGPIPE, SIG_IGN);
@@ -541,7 +617,7 @@ int main(int argc, char *argv[])
 	else
 #endif
 	{
-		runHeadless(&debug);
+		finished = runHeadless(&debug);
 	}
 
 	if (options.text) {
@@ -565,5 +641,18 @@ int main(int argc, char *argv[])
 	debug_destroy(&debug);
 	machine_destroy(&machine);
 
-	return ok ? 0 : 1;
+	if (!ok) {
+		return 1;
+	}
+	if (options.expectedCount != 0 && result != test_passed) {
+		if (result == test_running) {
+			fputs("The expected text hasn't appeared\n", stderr);
+		}
+		return EXIT_TEST_FAILED;
+	}
+	if (options.failuresCount != 0 && (result == test_failed || (result == test_running && !finished))) {
+		return EXIT_TEST_FAILED;
+	}
+
+	return 0;
 }
