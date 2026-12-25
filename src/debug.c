@@ -655,7 +655,9 @@ bool debug_loadSymbols(struct debug *d, const char *path, char *error, unsigned 
 				first[length - 1] = '\0';
 			}
 			address = strtoul((third[0] == '$') ? third + 1 : third, &end, 16);
-			if (*end == '\0' || strcasecmp(end, "h") == 0) {
+			/* _CODE = 0x8000 in a map is the place of an area, not a function */
+			if ((*end == '\0' || strcasecmp(end, "h") == 0) && !(second[0] == '=' && first[0] == '_' &&
+					strspn(first, "_ABCDEFGHIJKLMNOPQRSTUVWXYZ") == strlen(first))) {
 				symbol_add(d, set, address, first);
 			}
 			continue;

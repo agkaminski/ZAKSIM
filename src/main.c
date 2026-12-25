@@ -468,6 +468,7 @@ int main(int argc, char *argv[])
 			.mute = options.mute,
 			.readOnly = options.readOnly,
 			.rom = options.rom,
+			.serial = { options.serial[0], options.serial[1] },
 			.poll = poll
 		};
 
