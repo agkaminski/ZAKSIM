@@ -42,6 +42,9 @@ be also chosen from the menu or dropped on the window. `--help` lists all option
 ZAKOS boots from the drive 1, so `--floppy` inserts the disk there, `--floppy0` is for the
 other one.
 
+`--fdc pc8477b` puts National PC8477B in the socket of the floppy disk controller instead of
+Intel 82077AA. Programs see the difference mostly when they use DMA.
+
 | Key                     | Function                            |
 |-------------------------|-------------------------------------|
 | Pause or Ctrl+Alt+P     | pause, continue                     |
@@ -175,6 +178,31 @@ speed: a program that is too slow gets an overrun, like on the hardware.
 | `src/debug.c`, `disasm.c`     | debugger, without the user interface          |
 | `src/gui.cpp`, `panels*.cpp`  | windows                                       |
 
+### DMA of the floppy disk controller
+
+DREQ1 of the CPU is `~(DRQ | INT)`, as in the ZAK180 schematic since the commit 335d672. DACK is
+pulled up, so the DMA mode of the controller (ND = 0 in SPECIFY) can't transfer anything: `DRQ`
+is active, but reads and writes of the FIFO don't count without DACK. In the non-DMA mode INT is
+the request and the FIFO is accessed with CS, like by the CPU.
+
+What decides if it works is time, so it's simulated in the resolution of nanoseconds:
+
+- Z180 samples DREQ1 at the rising edge of the clock before T3 of the write cycle. When it writes
+  to the FIFO, WR is still active then. INT can't be cleared yet, so with the level sense the FIFO
+  gets bytes it has no place for. The edge sense needs a new edge of INT for each byte.
+- INT is cleared after the end of RD or WR with the longest delay from data sheets: 55 ns in
+  PC8477B, t5 + 125 = 375 ns at 500 kb/s in 82077. 23 ns are added for the gate and 20 ns for the
+  setup time of DREQ1. A real 82077AA may be faster, but it isn't guaranteed.
+- PC8477B has the non-burst mode (the MODE command), where INT is inactive for 350 ns after each
+  byte.
+
+| Transfer by DMA channel 1    | PC8477B                | 82077AA                       |
+|------------------------------|------------------------|-------------------------------|
+| read, level                  | works                  | needs 2 memory wait states    |
+| write, level                 | never                  | never                         |
+| write, edge, FIFO            | in the non-burst mode  | never                         |
+| read or write, edge, no FIFO | works                  | works, 16 us for each byte    |
+
 ## Differences from the hardware
 
 ZAK181 is simulated as if errors of its revision E were fixed:
@@ -194,8 +222,10 @@ Simplifications and things that documents don't specify:
   phase of the internal clock.
 - Floppy drives are ready at once after the motor is turned on. Images hold only data, so
   deleted data marks and formats other than 512-byte sectors can't be stored.
-- TC and DACK of the 82077 aren't connected in ZAK180, so transfers end after
+- TC and DACK of the floppy disk controller aren't connected in ZAK180, so transfers end after
   the last sector given in the command, with the End of Cylinder error, like on the hardware.
+  For 82077AA the times of INT come from the data sheet of 82077SL, the one in the ZAK180
+  repository. MODE of PC8477B sets only the FIFO, its SET TRACK command isn't supported.
 - Times of CF operations are approximate and its geometry (CHS) is made from its size.
 - External signals of PIO are pulled up, they can be changed in the debugger.
 - RAM is cleared at the start, on the hardware its contents are random (see `--random-ram`).

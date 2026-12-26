@@ -107,7 +107,8 @@ struct z180 {
 	uint32_t sar0, dar0, mar1;
 	uint16_t iar1, bcr[2];
 	uint8_t dstat, dmode, dcntl;
-	bool dreqEdge[2];
+	bool dreqEdge[2];    /* a falling edge that hasn't been used yet */
+	bool dreqSampled[2]; /* what DMAC has seen before the last clock of the machine cycle */
 	uint8_t il, itc, rcr;
 	uint8_t cbr, bbr, cbar;
 	uint8_t omcr, icr;

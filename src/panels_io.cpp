@@ -220,7 +220,8 @@ void Panels::fdc()
 		{ 0x06, "READ DATA" }, { 0x07, "RECALIBRATE" }, { 0x08, "SENSE INTERRUPT" }, { 0x09, "WRITE DELETED DATA" },
 		{ 0x0a, "READ ID" }, { 0x0c, "READ DELETED DATA" }, { 0x0d, "FORMAT TRACK" }, { 0x0e, "DUMPREG" },
 		{ 0x0f, "SEEK" }, { 0x10, "VERSION" }, { 0x11, "SCAN EQUAL" }, { 0x12, "PERPENDICULAR" },
-		{ 0x13, "CONFIGURE" }, { 0x14, "LOCK" }, { 0x16, "VERIFY" }, { 0x19, "SCAN LOW" }, { 0x1d, "SCAN HIGH" }
+		{ 0x13, "CONFIGURE" }, { 0x14, "LOCK" }, { 0x16, "VERIFY" },
+		{ 0x01, "MODE" }, { 0x18, "NSC" }, { 0x19, "SCAN LOW" }, { 0x1d, "SCAN HIGH" }
 	};
 	const struct fdc *f = &m->fdc;
 	unsigned drive = f->dor & 3;
@@ -249,6 +250,9 @@ void Panels::fdc()
 			text += format(" %02X", f->command[i]);
 		}
 	}
+	panels_field("Chip", "%s, %s mode%s", (f->chip == fdc_pc8477b) ? "PC8477B" : "82077AA",
+		f->nonDma ? "non-DMA" : "DMA", f->nonBurst ? ", non-burst" : "");
+	panels_field("Outputs", "INT %u, DRQ %u", fdc_int(f, 0) ? 1 : 0, fdc_drq(f) ? 1 : 0);
 	panels_field("Command", "%s %s", name, text.c_str());
 	panels_field("State", "%s%s", states[f->state], f->irq ? ", interrupt" : "");
 	if (f->state == fdc_data || f->state == fdc_find || f->state == fdc_drain) {

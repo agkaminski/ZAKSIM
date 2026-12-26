@@ -57,6 +57,19 @@ static void z180_updateDma(struct z180 *cpu)
 	cpu->dmaOn = (cpu->dstat & DMA_DME) && (cpu->dstat & (DMA_DE0 | DMA_DE1));
 }
 
+void z180_sampleDreq(struct z180 *cpu)
+{
+	for (unsigned i = 0; i < 2; ++i) {
+		if (!(cpu->dcntl & (0x04u << i))) {
+			cpu->dreqSampled[i] = cpu->dreq[i];
+		}
+		else if (cpu->dreqEdge[i] && !cpu->dreqSampled[i] && (cpu->dstat & (DMA_DE0 << i))) {
+			cpu->dreqEdge[i] = false;
+			cpu->dreqSampled[i] = true;
+		}
+	}
+}
+
 static void z180_ioStop(struct z180 *cpu)
 {
 	for (unsigned i = 0; i < 2; ++i) {
@@ -83,6 +96,7 @@ void z180_ioReset(struct z180 *cpu)
 		a->rxLeft = 0;
 		cpu->prt[i] = (struct z180_prt){ .tmdr = 0xffff, .rldr = 0xffff };
 		cpu->dreqEdge[i] = false;
+		cpu->dreqSampled[i] = false;
 	}
 	if (cpu->dcd0) {
 		cpu->asci[0].stat &= (uint8_t)~ASCI_DCD0;
@@ -290,11 +304,6 @@ void z180_setDreq(struct z180 *cpu, unsigned channel, bool active)
 	cpu->dreq[channel] = active;
 }
 
-static bool dma_pin(const struct z180 *cpu, unsigned channel)
-{
-	return (cpu->dcntl & (0x04u << channel)) ? cpu->dreqEdge[channel] : cpu->dreq[channel];
-}
-
 static bool dma_isMemory0(const struct z180 *cpu)
 {
 	return (cpu->dmode & 0x30) != 0x30 && (cpu->dmode & 0x0c) != 0x0c;
@@ -314,7 +323,7 @@ static bool dma_request0(const struct z180 *cpu)
 
 	select = ((in ? cpu->sar0 : cpu->dar0) >> 16) & 3;
 	if (select == 0) {
-		return dma_pin(cpu, 0);
+		return cpu->dreqSampled[0];
 	}
 	if (select == 3) {
 		return false;
@@ -325,7 +334,7 @@ static bool dma_request0(const struct z180 *cpu)
 
 static bool dma_request1(const struct z180 *cpu)
 {
-	return (cpu->dstat & (DMA_DE1 | DMA_DME)) == (DMA_DE1 | DMA_DME) && dma_pin(cpu, 1);
+	return (cpu->dstat & (DMA_DE1 | DMA_DME)) == (DMA_DE1 | DMA_DME) && cpu->dreqSampled[1];
 }
 
 static void dma_advance(struct z180 *cpu, uint32_t *addr, unsigned mode)
@@ -348,7 +357,7 @@ static void dma_transfer0(struct z180 *cpu)
 	unsigned src = (cpu->dmode >> 2) & 3, dst = (cpu->dmode >> 4) & 3;
 	uint8_t data;
 
-	cpu->dreqEdge[0] = false;
+	cpu->dreqSampled[0] = false;
 	data = (src == 3) ? z180_busIn(cpu, (uint16_t)cpu->sar0) :
 		z180_busRead(cpu, Z180_NO_ADDRESS, cpu->sar0);
 	dma_advance(cpu, &cpu->sar0, src);
@@ -368,7 +377,7 @@ static void dma_transfer1(struct z180 *cpu)
 {
 	unsigned mode = cpu->dcntl & 3;
 
-	cpu->dreqEdge[1] = false;
+	cpu->dreqSampled[1] = false;
 	if (mode & 2) {
 		z180_busWrite(cpu, Z180_NO_ADDRESS, cpu->mar1, z180_busIn(cpu, cpu->iar1));
 	}
@@ -681,6 +690,14 @@ void z180_writeRegister(struct z180 *cpu, unsigned reg, uint8_t data)
 			}
 			cpu->dstat = (uint8_t)((cpu->dstat & ~(DMA_DIE0 | DMA_DIE1)) | (data & (DMA_DIE0 | DMA_DIE1)));
 			z180_updateDma(cpu);
+			for (unsigned i = 0; i < 2; ++i) {
+				if (!(data & (DMA_DWE0 << i))) {
+					/* The edge isn't used up, when the transfer hasn't started */
+					cpu->dreqEdge[i] = cpu->dreqEdge[i] || (cpu->dreqSampled[i] && (cpu->dcntl & (0x04u << i)));
+					cpu->dreqSampled[i] = false;
+				}
+			}
+			z180_sampleDreq(cpu);
 			break;
 		case z180_DMODE:
 			cpu->dmode = data & 0x3e;

@@ -72,7 +72,7 @@ void z180_reset(struct z180 *cpu)
 
 /* ---------- Bus ---------- */
 
-void z180_tick(struct z180 *cpu, unsigned cycles)
+static void z180_pass(struct z180 *cpu, unsigned cycles)
 {
 	cpu->cycles += cycles;
 	if (cpu->bus.tick != NULL) {
@@ -87,6 +87,30 @@ void z180_tick(struct z180 *cpu, unsigned cycles)
 			cpu->refreshRequest = true;
 		}
 	}
+}
+
+void z180_tick(struct z180 *cpu, unsigned cycles)
+{
+	if (cpu->dmaOn) {
+		/* One by one, because a request may be withdrawn for only two clocks */
+		for (; cycles > 1; --cycles) {
+			z180_pass(cpu, 1);
+		}
+	}
+	z180_pass(cpu, cycles);
+}
+
+/* DREQ is sampled at the rising edge of the clock before T3, so when T2 or the last wait
+ * state begins. RD and WR are still active then: the device can't take back its request
+ * in reply to the access made in this very cycle. */
+void z180_busTick(struct z180 *cpu, unsigned cycles)
+{
+	if (cpu->dmaOn) {
+		z180_tick(cpu, cycles - 2);
+		z180_sampleDreq(cpu);
+		cycles = 2;
+	}
+	z180_tick(cpu, cycles);
 }
 
 static void z180_endCycle(struct z180 *cpu)
@@ -125,7 +149,7 @@ uint8_t z180_busRead(struct z180 *cpu, uint32_t logical, uint32_t addr)
 {
 	uint8_t data;
 
-	z180_tick(cpu, cpu->memCycles);
+	z180_busTick(cpu, cpu->memCycles);
 	data = cpu->bus.read(cpu->bus.ctx, addr);
 	z180_watch(cpu, z180_read, logical, addr, data);
 
@@ -134,7 +158,7 @@ uint8_t z180_busRead(struct z180 *cpu, uint32_t logical, uint32_t addr)
 
 void z180_busWrite(struct z180 *cpu, uint32_t logical, uint32_t addr, uint8_t data)
 {
-	z180_tick(cpu, cpu->memCycles);
+	z180_busTick(cpu, cpu->memCycles);
 	cpu->bus.write(cpu->bus.ctx, addr, data);
 	z180_watch(cpu, z180_write, logical, addr, data);
 }
@@ -150,14 +174,14 @@ uint8_t z180_busIn(struct z180 *cpu, uint16_t port)
 	uint8_t data;
 
 	if (z180_isInternal(cpu, port)) {
-		z180_tick(cpu, 3);
+		z180_busTick(cpu, 3);
 		if (cpu->icr & 0xc0) {
 			cpu->bus.in(cpu->bus.ctx, port); /* appears on the bus, the data is ignored */
 		}
 		data = z180_ioRead(cpu, port & 0x3f);
 	}
 	else {
-		z180_tick(cpu, 4u + ((cpu->dcntl >> 4) & 3));
+		z180_busTick(cpu, 4u + ((cpu->dcntl >> 4) & 3));
 		data = cpu->bus.in(cpu->bus.ctx, port);
 	}
 	z180_watch(cpu, z180_in, port, port, data);
@@ -168,14 +192,14 @@ uint8_t z180_busIn(struct z180 *cpu, uint16_t port)
 void z180_busOut(struct z180 *cpu, uint16_t port, uint8_t data)
 {
 	if (z180_isInternal(cpu, port)) {
-		z180_tick(cpu, 3);
+		z180_busTick(cpu, 3);
 		if (cpu->icr & 0xc0) {
 			cpu->bus.out(cpu->bus.ctx, port, data); /* appears also on the bus */
 		}
 		z180_writeRegister(cpu, port & 0x3f, data);
 	}
 	else {
-		z180_tick(cpu, 4u + ((cpu->dcntl >> 4) & 3));
+		z180_busTick(cpu, 4u + ((cpu->dcntl >> 4) & 3));
 		cpu->bus.out(cpu->bus.ctx, port, data);
 	}
 	z180_watch(cpu, z180_out, port, port, data);
@@ -188,7 +212,7 @@ static uint8_t fetch(struct z180 *cpu)
 	uint32_t addr = z180_translate(cpu, cpu->pc);
 	uint8_t data;
 
-	z180_tick(cpu, cpu->memCycles);
+	z180_busTick(cpu, cpu->memCycles);
 	data = cpu->bus.read(cpu->bus.ctx, addr);
 	++cpu->pc;
 	cpu->refresh = (cpu->refresh & 0x80) | ((cpu->refresh + 1) & 0x7f);
@@ -207,7 +231,7 @@ static uint8_t operand(struct z180 *cpu)
 	uint32_t addr = z180_translate(cpu, cpu->pc);
 	uint8_t data;
 
-	z180_tick(cpu, cpu->memCycles);
+	z180_busTick(cpu, cpu->memCycles);
 	data = cpu->bus.read(cpu->bus.ctx, addr);
 	++cpu->pc;
 	z180_endCycle(cpu);
@@ -745,9 +769,9 @@ static void executeEd(struct z180 *cpu)
 			break;
 		case 0x4d: /* RETI. Its opcode is fetched twice, for peripherals of Z80. */
 			idle(cpu, 3);
-			z180_tick(cpu, cpu->memCycles);
+			z180_busTick(cpu, cpu->memCycles);
 			z180_endCycle(cpu);
-			z180_tick(cpu, cpu->memCycles);
+			z180_busTick(cpu, cpu->memCycles);
 			z180_endCycle(cpu);
 			cpu->m1 = true;
 			if (cpu->bus.reti != NULL) {
@@ -1246,7 +1270,7 @@ void z180_step(struct z180 *cpu)
 	}
 	else if (cpu->halted) {
 		/* Fetches the next opcode again and again */
-		z180_tick(cpu, cpu->memCycles);
+		z180_busTick(cpu, cpu->memCycles);
 		z180_endCycle(cpu);
 	}
 	else {

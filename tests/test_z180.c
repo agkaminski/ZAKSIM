@@ -516,6 +516,35 @@ static void test_dma(void)
 	steps(1);
 	CHECK_EQ(cpu.bcr[1], 0);
 	CHECK_EQ(cpu.dstat & 0x80, 0);
+
+	/* An edge during a burst of the channel 0 isn't lost */
+	setUp("ED 39 30 00 00 00 00");
+	z180_writeRegister(&cpu, z180_IAR1L, 0xe5);
+	z180_writeRegister(&cpu, z180_IAR1H, 0x00);
+	z180_writeRegister(&cpu, z180_BCR1L, 2);
+	z180_writeRegister(&cpu, z180_BCR1H, 0);
+	z180_writeRegister(&cpu, z180_DCNTL, 0x0a);
+	z180_writeRegister(&cpu, z180_DSTAT, 0x90);
+	writeDma0(0x23456, 0x30000, 6);
+	z180_writeRegister(&cpu, z180_DMODE, 0x02);
+	cpu.r[z180_A] = 0x60;
+	z180_setDreq(&cpu, 1, true);
+	steps(1);
+	CHECK_EQ(cpu.bcr[0], 0);
+	CHECK_EQ(cpu.bcr[1], 1);
+
+	/* A level isn't remembered, and an edge comes only when DREQ becomes active */
+	setUp("00 00 00 00");
+	z180_writeRegister(&cpu, z180_BCR1L, 9);
+	z180_writeRegister(&cpu, z180_BCR1H, 0);
+	z180_writeRegister(&cpu, z180_IAR1L, 0xe5);
+	z180_writeRegister(&cpu, z180_IAR1H, 0x00);
+	z180_writeRegister(&cpu, z180_DCNTL, 0x02);
+	z180_writeRegister(&cpu, z180_DSTAT, 0x90);
+	z180_setDreq(&cpu, 1, true);
+	z180_setDreq(&cpu, 1, false);
+	steps(2);
+	CHECK_EQ(cpu.bcr[1], 9);
 }
 
 static void test_asci(void)

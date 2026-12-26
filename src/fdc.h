@@ -1,4 +1,4 @@
-/* ZAKSIM - 82077AA floppy disk controller with two 3.5" drives */
+/* ZAKSIM - 82077AA or PC8477B floppy disk controller with two 3.5" drives */
 
 #ifndef ZAKSIM_FDC_H_
 #define ZAKSIM_FDC_H_
@@ -10,6 +10,8 @@
 
 #define FDC_DRIVES 2
 #define FDC_FIFO   16
+
+enum fdc_chip { fdc_82077aa, fdc_pc8477b };
 
 struct fdc_drive {
 	struct image image;
@@ -32,6 +34,8 @@ enum fdc_state {
 struct fdc {
 	struct fdc_drive drive[FDC_DRIVES];
 
+	enum fdc_chip chip; /* may be changed after fdc_init */
+
 	uint8_t dor, tdr, rate;
 
 	/* CONFIGURE, SPECIFY and others */
@@ -39,6 +43,7 @@ struct fdc {
 	uint8_t threshold, precomp, perpendicular;
 	uint8_t stepRate, headUnload, headLoad;
 	bool nonDma;
+	bool nonBurst, fifoReadOff, fifoWriteOff; /* MODE of PC8477B */
 	uint8_t eot;
 
 	enum fdc_state state;
@@ -58,6 +63,8 @@ struct fdc {
 
 	bool irq; /* result phase or a finished seek */
 	bool request; /* FIFO needs service */
+	uint64_t intHigh; /* INT is still active until this time, after it was cleared */
+	uint64_t intLow;  /* and then it's inactive until this one, even if there is a reason */
 
 	uint8_t fifo[FDC_FIFO];
 	unsigned fifoHead, fifoCount;
@@ -99,8 +106,9 @@ void fdc_write(struct fdc *fdc, unsigned addr, uint8_t data);
 /* Read without side effects */
 uint8_t fdc_peek(const struct fdc *fdc, unsigned addr);
 
-/* Outputs, true - active */
-bool fdc_int(const struct fdc *fdc);
+/* Outputs, true - active. INT is as it was the given time ago (in units of now), which
+ * is for what is connected to it and has its own delay. */
+bool fdc_int(const struct fdc *fdc, unsigned ago);
 bool fdc_drq(const struct fdc *fdc);
 
 /* The drive is selected and its LED is on */

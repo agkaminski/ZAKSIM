@@ -29,7 +29,7 @@ Panels::Panels(Session &session) : s(session), d(session.d), m(session.m), draft
 		{ floppies ? "Floppy image" : "CF image", &Panels::diskImage, true },
 		{ "Z180 I/O", &Panels::cpuIo, true },
 		{ "I/O space", &Panels::portSpace, true },
-		{ floppies ? "FDC 82077" : "CF card", floppies ? &Panels::fdc : &Panels::cf, true },
+		{ floppies ? "FDC" : "CF card", floppies ? &Panels::fdc : &Panels::cf, true },
 		{ "PIO", &Panels::pio, true },
 		{ "AY-3-8912", &Panels::sound, true },
 		{ "VGA", &Panels::video, true },
@@ -414,7 +414,7 @@ void Panels::draw()
 	if (settle != 0) {
 		/* Activate the most useful tabs. The one with the focus is chosen in the next frame. */
 		const char *const active[] = { "Disassembly", "Logical memory", "Stack",
-			(m->type == machine_zak180) ? "FDC 82077" : "CF card" };
+			(m->type == machine_zak180) ? "FDC" : "CF card" };
 
 		if (--settle < IM_ARRAYSIZE(active)) {
 			SetWindowFocus(active[settle]);

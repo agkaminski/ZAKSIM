@@ -9,6 +9,7 @@ add_test(NAME devices COMMAND test_devices)
 add_test(NAME zak181 COMMAND test_zak181 ${CMAKE_CURRENT_SOURCE_DIR}/zak181/demo.bin)
 
 set(ZAKSIM_ZAKOS_DIR "" CACHE PATH "Directory of ZAKOS that was built, instead of the included binaries")
+set(ZAKSIM_ZAKOS_FDC "82077aa" CACHE STRING "Floppy disk controller for this ZAKOS, 82077aa or pc8477b")
 if(ZAKSIM_ZAKOS_DIR)
 	add_test(NAME zakos COMMAND test_zakos
 		${ZAKSIM_ZAKOS_DIR}/bootloader/bootloader.bin
@@ -16,11 +17,14 @@ if(ZAKSIM_ZAKOS_DIR)
 		${ZAKSIM_ZAKOS_DIR}/usr/init/init.bin
 		${ZAKSIM_ZAKOS_DIR}/rootfs/BOOT/INIT.INI
 		${ZAKSIM_ZAKOS_DIR}/usr/zesh/zesh.bin
-		${ZAKSIM_ZAKOS_DIR}/usr/hello/hello.bin)
+		${ZAKSIM_ZAKOS_DIR}/usr/hello/hello.bin
+		${ZAKSIM_ZAKOS_FDC})
 else()
 	set(ZAKOS ${CMAKE_CURRENT_SOURCE_DIR}/zakos)
 	add_test(NAME zakos COMMAND test_zakos ${ZAKOS}/bootloader.bin ${ZAKOS}/kernel.bin
 		${ZAKOS}/init.bin ${ZAKOS}/init.ini ${ZAKOS}/zesh.bin ${ZAKOS}/hello.bin)
+	add_test(NAME zakos_pc8477b COMMAND test_zakos ${ZAKOS}/bootloader.bin ${ZAKOS}/kernel.bin
+		${ZAKOS}/init.bin ${ZAKOS}/init.ini ${ZAKOS}/zesh.bin ${ZAKOS}/hello.bin pc8477b)
 endif()
 
 # Runs a CP/M program, for the Z80 instruction exerciser by Frank D. Cringle
