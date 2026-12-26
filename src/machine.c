@@ -54,6 +54,11 @@ void machine_poke(struct machine *m, uint32_t addr, uint8_t data)
 
 /* ---------- I/O ---------- */
 
+/* DREQ1 = ~(DRQ | INT) of the floppy disk controller, since the commit 335d672 of ZAK180.
+ * The gate U11 (74HC02) needs up to 23 ns and DREQ1 has to be stable 20 ns before the clock.
+ * In units of 1/125 of the clock cycle. */
+#define DREQ_DELAY 33
+
 static void machine_updateInterrupts(struct machine *m)
 {
 	if (m->cpu.m1) {
@@ -61,8 +66,8 @@ static void machine_updateInterrupts(struct machine *m)
 	}
 	m->cpu.int0 = pio_int(&m->pio);
 	if (m->type == machine_zak180) {
-		m->cpu.int1 = fdc_int(&m->fdc);
-		z180_setDreq(&m->cpu, 1, fdc_drq(&m->fdc));
+		m->cpu.int1 = fdc_int(&m->fdc, 0);
+		z180_setDreq(&m->cpu, 1, fdc_drq(&m->fdc) || fdc_int(&m->fdc, DREQ_DELAY));
 	}
 	else {
 		m->cpu.int1 = m->cf.irq;

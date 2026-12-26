@@ -324,7 +324,6 @@ static void fdcStart(uint8_t dor)
 
 static void test_floppy(void)
 {
-	/* One DMA channel transfers in one direction */
 	char path[32], error[128];
 	uint8_t result[10], sector[512];
 	unsigned count;
@@ -416,27 +415,6 @@ static void test_floppy(void)
 	CHECK_EQ(result[1], 3);
 	CHECK_EQ(result[8], 0x4f);
 
-	/* Read by DMA: DREQ1, FIFO to the memory */
-	fdcCommand("\x03\xdf\x02", 3);
-	z180_writeRegister(&m.cpu, z180_MAR1L, 0x00);
-	z180_writeRegister(&m.cpu, z180_MAR1H, 0x00);
-	z180_writeRegister(&m.cpu, z180_MAR1B, 0x02);
-	z180_writeRegister(&m.cpu, z180_IAR1L, 0xe5);
-	z180_writeRegister(&m.cpu, z180_IAR1H, 0x00);
-	z180_writeRegister(&m.cpu, z180_BCR1L, 0x00);
-	z180_writeRegister(&m.cpu, z180_BCR1H, 0x02);
-	z180_writeRegister(&m.cpu, z180_DCNTL, 0x02);
-	z180_writeRegister(&m.cpu, z180_DSTAT, 0x90);
-	fdcCommand("\x46\x01\x03\x00\x05\x02\x05\x1b\xff", 9);
-	pass(MACHINE_HZ / 4);
-	CHECK_EQ(m.cpu.dstat & 0x80, 0);
-	CHECK_EQ(m.ram[0x20001], 7);
-	CHECK_EQ(m.ram[0x201ff], (511 * 7) & 0xff);
-	CHECK_EQ(m.cpu.int1, 1);
-	CHECK_EQ(fdcResult(result, 1), 7);
-	CHECK_EQ(m.cpu.int1, 0);
-	fdcCommand("\x03\xdf\x03", 3);
-
 	/* FORMAT of a track */
 	fdcCommand("\x4d\x01\x02\x12\x54\xe5", 6);
 	count = 0;
@@ -469,6 +447,128 @@ static void test_floppy(void)
 	fdcStart(0x2d);
 
 	CHECK_EQ(fdc_insert(&m.fdc, 1, "/dev/null", true, error, sizeof(error)), 0);
+	unlink(path);
+}
+
+/* DMA channel 1 between the FIFO and the memory at 0x20000 */
+static void fdcDma(uint8_t dcntl)
+{
+	z180_writeRegister(&m.cpu, z180_DSTAT, 0x10);
+	z180_writeRegister(&m.cpu, z180_MAR1L, 0x00);
+	z180_writeRegister(&m.cpu, z180_MAR1H, 0x00);
+	z180_writeRegister(&m.cpu, z180_MAR1B, 0x02);
+	z180_writeRegister(&m.cpu, z180_IAR1L, 0xe5);
+	z180_writeRegister(&m.cpu, z180_IAR1H, 0x00);
+	z180_writeRegister(&m.cpu, z180_BCR1L, 0x00);
+	z180_writeRegister(&m.cpu, z180_BCR1H, 0x02);
+	z180_writeRegister(&m.cpu, z180_DCNTL, dcntl);
+	m.cpu.dreqEdge[1] = false; /* from earlier interrupts */
+	z180_writeRegister(&m.cpu, z180_DSTAT, 0x90);
+}
+
+/* Transfer the sector 5 (LBA 4), true if everything is right */
+static bool dmaTransfer(bool write, uint8_t dcntl, uint8_t seed)
+{
+	uint8_t result[10], sector[512];
+	bool ok;
+
+	for (unsigned i = 0; i < 512; ++i) {
+		m.ram[0x20000 + i] = (uint8_t)(i * 7 + (i >> 8) + seed);
+	}
+	fdcDma(dcntl);
+	fdcCommand(write ? "\x45\x01\x00\x00\x05\x02\x05\x1b\xff" : "\x46\x01\x00\x00\x05\x02\x05\x1b\xff", 9);
+	pass(MACHINE_HZ / 4);
+	ok = !(m.cpu.dstat & 0x80) && fdcResult(result, 1) == 7 && result[0] == 0x41 && result[1] == 0x80;
+	image_read(&m.fdc.drive[1].image, 4, sector);
+
+	return ok && memcmp(m.ram + 0x20000, sector, 512) == 0;
+}
+
+static void dmaStart(const char *path, enum fdc_chip chip, const char *specify)
+{
+	char error[128];
+	uint8_t result[10];
+
+	setUp(machine_zak180);
+	m.fdc.chip = chip;
+	CHECK_EQ(fdc_insert(&m.fdc, 1, path, false, error, sizeof(error)), 1);
+	fdcStart(0x2d);
+	fdcCommand("\x13\x00\x5f\x00", 4); /* FIFO on, polling off, threshold like in ZAKOS */
+	fdcCommand(specify, 3);
+	fdcCommand("\x07\x01", 2);
+	pass(MACHINE_HZ / 10);
+	fdcCommand("\x08", 1);
+	CHECK_EQ(fdcResult(result, 1), 2);
+}
+
+/* DREQ1 = ~(DRQ | INT), DACK isn't connected */
+static void test_floppyDma(void)
+{
+	enum { level = 0x00, edge = 0x08, toMemory = 0x02, wait1 = 0x40, wait2 = 0x80 };
+	static const char nonDma[] = "\x03\xdf\x03", dma[] = "\x03\xdf\x02";
+	static const char nonBurst[] = "\x01\x02\x20\xc8\x00", noFifo[] = "\x13\x00\x70\x00";
+	uint8_t result[10];
+	char path[32];
+
+	makeImage(path, 1474560);
+
+	/* PC8477B clears INT before DREQ1 is sampled again */
+	dmaStart(path, fdc_pc8477b, nonDma);
+	fdcCommand("\x18", 1);
+	CHECK_EQ(fdcResult(result, 1), 1);
+	CHECK_EQ(result[0], 0x73);
+	CHECK_EQ(dmaTransfer(false, level | toMemory, 0), 1);
+
+	/* Burst: a level is sampled before the end of WR, so bytes are written to the full FIFO,
+	 * and there is only one edge */
+	CHECK_EQ(dmaTransfer(true, level, 1), 0);
+	dmaStart(path, fdc_pc8477b, nonDma);
+	CHECK_EQ(dmaTransfer(true, edge, 2), 0);
+
+	/* Non-burst: an edge for each byte */
+	dmaStart(path, fdc_pc8477b, nonDma);
+	fdcCommand(nonBurst, 5);
+	CHECK_EQ(dmaTransfer(true, edge, 3), 1);
+	CHECK_EQ(dmaTransfer(false, level | toMemory, 0), 1);
+	CHECK_EQ(dmaTransfer(false, edge | toMemory, 0), 1);
+
+	/* A software reset keeps the mode only after LOCK */
+	fdcCommand("\x94", 1);
+	CHECK_EQ(fdcResult(result, 1), 1);
+	fdcStart(0x2d);
+	CHECK_EQ(m.fdc.nonBurst, 1);
+	fdcCommand("\x14", 1);
+	CHECK_EQ(fdcResult(result, 1), 1);
+	fdcStart(0x2d);
+	CHECK_EQ(m.fdc.nonBurst, 0);
+
+	/* 82077AA has no such mode. With its longest delay INT is still active in the write to
+	 * the memory, unless there are 2 wait states. */
+	dmaStart(path, fdc_82077aa, nonDma);
+	fdcCommand("\x18", 1);
+	CHECK_EQ(fdcResult(result, 1), 1);
+	CHECK_EQ(result[0], 0x80);
+	CHECK_EQ(dmaTransfer(false, level | toMemory | wait2, 0), 1);
+	CHECK_EQ(dmaTransfer(false, level | toMemory | wait1, 0), 0);
+	dmaStart(path, fdc_82077aa, nonDma);
+	CHECK_EQ(dmaTransfer(false, level | toMemory, 0), 0);
+	dmaStart(path, fdc_82077aa, nonDma);
+	CHECK_EQ(dmaTransfer(true, edge, 4), 0);
+
+	/* Without the FIFO every byte has its own interrupt also there */
+	dmaStart(path, fdc_82077aa, nonDma);
+	fdcCommand(noFifo, 4);
+	CHECK_EQ(dmaTransfer(false, edge | toMemory, 0), 1);
+	CHECK_EQ(dmaTransfer(true, edge, 5), 1);
+	dmaStart(path, fdc_pc8477b, nonDma);
+	fdcCommand(noFifo, 4);
+	CHECK_EQ(dmaTransfer(false, edge | toMemory, 0), 1);
+	CHECK_EQ(dmaTransfer(true, edge, 6), 1);
+
+	/* DRQ is useless without DACK */
+	dmaStart(path, fdc_pc8477b, dma);
+	CHECK_EQ(dmaTransfer(false, level | toMemory, 0), 0);
+
 	unlink(path);
 }
 
@@ -777,6 +877,7 @@ int main(void)
 	test_pio();
 	test_sound();
 	test_floppy();
+	test_floppyDma();
 	test_cf();
 	test_debug();
 	test_halt();

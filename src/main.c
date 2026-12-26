@@ -25,6 +25,8 @@
 
 static struct {
 	enum machine_type type;
+	enum fdc_chip fdc;
+	bool fdcChosen;
 	const char *rom;
 	const char *font;
 	const char *floppy[FDC_DRIVES];
@@ -76,6 +78,7 @@ static void usage(FILE *out)
 		"  --machine NAME      zak180 (default) or zak181\n"
 		"  --floppy FILE       insert a floppy disk image into the drive 1 (ZAK180)\n"
 		"  --floppy0 FILE      insert a floppy disk image into the drive 0 (ZAK180)\n"
+		"  --fdc NAME          floppy disk controller, 82077aa (default) or pc8477b (ZAK180)\n"
 		"  --cf FILE           insert a CF card image (ZAK181)\n"
 		"  --read-only         don't write to images\n"
 		"  --font FILE         image of the font EPROM, up to 8 KiB\n"
@@ -147,11 +150,12 @@ static int parseOptions(int argc, char *argv[])
 		opt_speed, opt_scale, opt_mute, opt_debug, opt_break, opt_symbols, opt_type, opt_typeAt, opt_seconds,
 		opt_headless, opt_text, opt_screenshot, opt_help,
 		opt_stopOnHalt, opt_randomRam, opt_loadState, opt_saveState, opt_dump,
-		opt_expect, opt_failOn };
+		opt_expect, opt_failOn, opt_fdc };
 	static const struct option list[] = {
 		{ "machine", required_argument, NULL, opt_machine },
 		{ "floppy", required_argument, NULL, opt_floppy },
 		{ "floppy0", required_argument, NULL, opt_floppy0 },
+		{ "fdc", required_argument, NULL, opt_fdc },
 		{ "cf", required_argument, NULL, opt_cf },
 		{ "read-only", no_argument, NULL, opt_readOnly },
 		{ "font", required_argument, NULL, opt_font },
@@ -198,6 +202,14 @@ static int parseOptions(int argc, char *argv[])
 				break;
 			case opt_floppy0:
 				options.floppy[0] = optarg;
+				break;
+			case opt_fdc:
+				if (strcmp(optarg, "82077aa") != 0 && strcmp(optarg, "pc8477b") != 0) {
+					fprintf(stderr, "Unknown floppy disk controller '%s'\n", optarg);
+					return 2;
+				}
+				options.fdc = (strcmp(optarg, "pc8477b") == 0) ? fdc_pc8477b : fdc_82077aa;
+				options.fdcChosen = true;
 				break;
 			case opt_cf:
 				options.cf = optarg;
@@ -324,6 +336,10 @@ static int parseOptions(int argc, char *argv[])
 			fputs("EPROM and RAM are a part of the state, they can't be used with --load-state\n", stderr);
 			return 2;
 		}
+		if (options.fdcChosen) {
+			fputs("The floppy disk controller is a part of the state, --fdc can't be used with --load-state\n", stderr);
+			return 2;
+		}
 	}
 	else if (options.type == machine_zak180 && options.cf != NULL) {
 		fputs("ZAK180 has no CF card, use --machine zak181\n", stderr);
@@ -331,6 +347,10 @@ static int parseOptions(int argc, char *argv[])
 	}
 	else if (options.type == machine_zak181 && (options.floppy[0] != NULL || options.floppy[1] != NULL)) {
 		fputs("ZAK181 has no floppy drives, use --cf\n", stderr);
+		return 2;
+	}
+	else if (options.type == machine_zak181 && options.fdcChosen) {
+		fputs("ZAK181 has no floppy disk controller\n", stderr);
 		return 2;
 	}
 	if (options.serial[0] != NULL && options.serial[1] != NULL &&
@@ -580,6 +600,7 @@ int main(int argc, char *argv[])
 	}
 
 	machine_init(&machine, options.type, options.layout);
+	machine.fdc.chip = options.fdc;
 	debug_init(&debug, &machine);
 	if (!setUp(&machine, &debug)) {
 		debug_destroy(&debug);

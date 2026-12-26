@@ -1,7 +1,7 @@
 /* ZAKSIM - starts ZAKOS: the bootloader from EPROM, the kernel from a floppy disk and
  * programs in their own memory, checks also the debugger
  *
- * Usage: test_zakos BOOTLOADER KERNEL INIT INIT.INI ZESH HELLO */
+ * Usage: test_zakos BOOTLOADER KERNEL INIT INIT.INI ZESH HELLO [82077aa|pc8477b] */
 
 #include <stdlib.h>
 #include <unistd.h>
@@ -260,12 +260,13 @@ static void test_state(void)
 
 int main(int argc, char *argv[])
 {
-	if (argc != 7) {
-		fprintf(stderr, "Usage: test_zakos BOOTLOADER KERNEL INIT INIT.INI ZESH HELLO\n");
+	if (argc != 7 && argc != 8) {
+		fprintf(stderr, "Usage: test_zakos BOOTLOADER KERNEL INIT INIT.INI ZESH HELLO [82077aa|pc8477b]\n");
 		return 2;
 	}
 
 	machine_init(&m, machine_zak180, keyboard_63);
+	m.fdc.chip = (argc == 8 && strcmp(argv[7], "pc8477b") == 0) ? fdc_pc8477b : fdc_82077aa;
 	m.cpu.bus.rx = testRx;
 	m.cpu.bus.tx = testTx;
 	debug_init(&d, &m);

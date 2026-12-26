@@ -1,8 +1,9 @@
-/* ZAKSIM - 82077AA floppy disk controller
+/* ZAKSIM - 82077AA and PC8477B floppy disk controllers
  *
  * The chip works in the AT mode. TC and DACK aren't connected in the computer, so
- * every transfer ends with the last sector of the command and End of Cylinder in ST1,
- * and the data goes through the FIFO register also when DMA is used.
+ * every transfer ends with the last sector of the command and End of Cylinder in ST1.
+ * In the DMA mode of the chip only DACK selects the FIFO, so no data can be transferred
+ * then. DMA of Z180 has to use the non-DMA mode, with INT as the request.
  *
  * Disks spin: sectors are found when they come under the head, a byte is transferred
  * every 16 us (high density) and a program that is too slow gets an overrun. */
@@ -16,6 +17,15 @@
 #define UNITS_PER_MS (6144u * 125u)
 
 #define NEVER UINT64_MAX
+
+/* Nanoseconds in units of time */
+#define NS(ns) ((ns) * 768u / 1000)
+
+/* Registers are accessed at the end of the machine cycle, but RD and WR end 25 ns after the
+ * falling edge of the clock in T3 */
+#define STROBE_AGO (125u / 2 - NS(25))
+
+#define NONBURST_PULSE NS(350) /* 300-400 ns */
 
 /* Layout of a sector on the disk, in bytes */
 #define TRACK_GAP    146 /* from the index hole to the first sector */
@@ -52,7 +62,8 @@ enum {
 	cmd_readTrack = 0x02, cmd_specify, cmd_senseDrive, cmd_write, cmd_read, cmd_recalibrate, cmd_senseInterrupt,
 	cmd_writeDeleted, cmd_readId, cmd_readDeleted = 0x0c, cmd_format, cmd_dumpreg, cmd_seek, cmd_version,
 	cmd_scanEqual, cmd_perpendicular, cmd_configure, cmd_lock, cmd_verify = 0x16, cmd_scanLow = 0x19,
-	cmd_scanHigh = 0x1d
+	cmd_scanHigh = 0x1d,
+	cmd_mode = 0x01, cmd_nsc = 0x18 /* PC8477B */
 };
 
 /* Time of a byte for each data rate: 500, 300, 250 kb/s, 1 Mb/s */
@@ -162,11 +173,6 @@ void fdc_eject(struct fdc *fdc, unsigned drive)
 
 /* ---------- FIFO ---------- */
 
-static unsigned fdc_fifoSize(const struct fdc *fdc)
-{
-	return fdc->fifoOff ? 1 : FDC_FIFO;
-}
-
 static bool fdc_isWrite(const struct fdc *fdc)
 {
 	switch (fdc_op(fdc)) {
@@ -178,10 +184,40 @@ static bool fdc_isWrite(const struct fdc *fdc)
 	}
 }
 
+static bool fdc_noFifo(const struct fdc *fdc)
+{
+	return fdc->fifoOff || (fdc_isWrite(fdc) ? fdc->fifoWriteOff : fdc->fifoReadOff);
+}
+
+static unsigned fdc_fifoSize(const struct fdc *fdc)
+{
+	return fdc_noFifo(fdc) ? 1 : FDC_FIFO;
+}
+
+/* INT reacts to the end of RD or WR with a delay. Data sheets give only the longest one and
+ * it's used here, because this is what the computer has to accept. */
+static unsigned fdc_intDelay(const struct fdc *fdc)
+{
+	/* 82077: t13 and t21 = t5 + 125 ns, PC8477B: tRI and tWI */
+	return (fdc->chip == fdc_82077aa) ? fdc_byteUnits[fdc->rate] / 64 + NS(125) : NS(55);
+}
+
+static bool fdc_intReason(const struct fdc *fdc)
+{
+	return fdc->irq || (fdc->nonDma && fdc->request);
+}
+
+/* The CPU has accessed the FIFO and INT was active before */
+static void fdc_clearInt(struct fdc *fdc, bool data)
+{
+	fdc->intHigh = fdc->now - STROBE_AGO + fdc_intDelay(fdc);
+	fdc->intLow = (data && fdc->nonBurst && !fdc_noFifo(fdc)) ? fdc->intHigh + NONBURST_PULSE : 0;
+}
+
 /* Once requested, the transfer goes on until the FIFO is empty or full */
 static void fdc_updateRequest(struct fdc *fdc, bool flush)
 {
-	unsigned threshold = fdc->fifoOff ? 0 : fdc->threshold;
+	unsigned threshold = fdc_noFifo(fdc) ? 0 : fdc->threshold;
 
 	if (fdc_isWrite(fdc)) {
 		if (fdc->hostLeft == 0 || fdc->fifoCount == fdc_fifoSize(fdc)) {
@@ -646,7 +682,7 @@ static void fdc_runSeek(struct fdc *fdc, unsigned drive)
 
 /* ---------- Commands ---------- */
 
-static unsigned fdc_length(uint8_t op)
+static unsigned fdc_length(enum fdc_chip chip, uint8_t op)
 {
 	switch (op & 0x1f) {
 		case cmd_read: case cmd_readDeleted: case cmd_write: case cmd_writeDeleted: case cmd_verify:
@@ -658,6 +694,8 @@ static unsigned fdc_length(uint8_t op)
 			return (op & 0xa0) ? 1 : 6;
 		case cmd_configure:
 			return (op == cmd_configure) ? 4 : 1;
+		case cmd_mode:
+			return (chip == fdc_pc8477b && op == cmd_mode) ? 5 : 1;
 		case cmd_specify:
 		case cmd_seek:
 			return 3;
@@ -809,6 +847,23 @@ static void fdc_execute(struct fdc *fdc)
 			fdc->precomp = cmd[3];
 			fdc->state = fdc_idle;
 			return;
+		case cmd_mode:
+			if (fdc->chip != fdc_pc8477b) {
+				break;
+			}
+			/* Other bits are about motors, power and the interface of drives */
+			fdc->fifoWriteOff = (cmd[2] & 0x80) != 0;
+			fdc->fifoReadOff = (cmd[2] & 0x40) != 0;
+			fdc->nonBurst = (cmd[2] & 0x20) != 0;
+			fdc->state = fdc_idle;
+			return;
+		case cmd_nsc:
+			if (fdc->chip != fdc_pc8477b) {
+				break;
+			}
+			fdc->result[0] = 0x73;
+			fdc_setResult(fdc, 1);
+			return;
 		case cmd_lock:
 		case cmd_lock | 0x80:
 			fdc->lock = (cmd[0] & 0x80) != 0;
@@ -849,6 +904,8 @@ static void fdc_softReset(struct fdc *fdc)
 	fdc->state = fdc_idle;
 	fdc->irq = false;
 	fdc->request = false;
+	fdc->intHigh = 0;
+	fdc->intLow = 0;
 	fdc->fifoCount = 0;
 	fdc->at = NEVER;
 	fdc->commandPos = 0;
@@ -862,6 +919,9 @@ static void fdc_softReset(struct fdc *fdc)
 		fdc->fifoOff = true;
 		fdc->threshold = 0;
 		fdc->precomp = 0;
+		fdc->nonBurst = false;
+		fdc->fifoReadOff = false;
+		fdc->fifoWriteOff = false;
 	}
 	fdc->impliedSeek = false;
 	fdc->pollOff = false;
@@ -946,9 +1006,16 @@ static bool fdc_executing(const struct fdc *fdc)
 	return fdc->state == fdc_step || fdc->state == fdc_find || fdc->state == fdc_data || fdc->state == fdc_drain;
 }
 
-bool fdc_int(const struct fdc *fdc)
+bool fdc_int(const struct fdc *fdc, unsigned ago)
 {
-	return (fdc->dor & DOR_DMA) && (fdc->irq || (fdc->nonDma && fdc->request));
+	if (!(fdc->dor & DOR_DMA)) {
+		return false;
+	}
+	if (fdc->now < fdc->intHigh + ago) {
+		return true;
+	}
+
+	return fdc->now >= fdc->intLow + ago && fdc_intReason(fdc);
 }
 
 bool fdc_drq(const struct fdc *fdc)
@@ -1011,6 +1078,8 @@ uint8_t fdc_read(struct fdc *fdc, unsigned addr)
 {
 	uint8_t data = fdc_peek(fdc, addr);
 
+	bool active = fdc_intReason(fdc);
+
 	if ((addr & 7) != 5 || fdc_inReset(fdc)) {
 		return data;
 	}
@@ -1025,8 +1094,14 @@ uint8_t fdc_read(struct fdc *fdc, unsigned addr)
 			fdc->state = fdc_idle;
 			fdc->commandPos = 0;
 		}
+		if (active) {
+			fdc_clearInt(fdc, false);
+		}
 	}
-	else if (fdc_executing(fdc) && !fdc_isWrite(fdc) && fifo_pop(fdc, &data)) {
+	else if (fdc_executing(fdc) && !fdc_isWrite(fdc) && fdc->nonDma && fifo_pop(fdc, &data)) {
+		if (active) {
+			fdc_clearInt(fdc, true);
+		}
 		fdc_updateRequest(fdc, false);
 		if (fdc->state == fdc_drain && fdc->fifoCount == 0 && fdc->at == NEVER) {
 			fdc_finish(fdc);
@@ -1039,6 +1114,8 @@ uint8_t fdc_read(struct fdc *fdc, unsigned addr)
 
 static void fdc_writeData(struct fdc *fdc, uint8_t data)
 {
+	bool active = fdc_intReason(fdc);
+
 	if (fdc_inReset(fdc)) {
 		return;
 	}
@@ -1047,14 +1124,17 @@ static void fdc_writeData(struct fdc *fdc, uint8_t data)
 		if (fdc->state == fdc_idle) {
 			fdc->state = fdc_command;
 			fdc->commandPos = 0;
-			fdc->commandLength = fdc_length(data);
+			fdc->commandLength = fdc_length(fdc->chip, data);
 		}
 		fdc->command[fdc->commandPos++] = data;
 		if (fdc->commandPos == fdc->commandLength) {
 			fdc_execute(fdc);
 		}
 	}
-	else if (fdc_executing(fdc) && fdc_isWrite(fdc) && fdc->hostLeft != 0) {
+	else if (fdc_executing(fdc) && fdc_isWrite(fdc) && fdc->nonDma && fdc->hostLeft != 0) {
+		if (active) {
+			fdc_clearInt(fdc, true);
+		}
 		if (fifo_push(fdc, data)) {
 			--fdc->hostLeft;
 			fdc_updateRequest(fdc, false);

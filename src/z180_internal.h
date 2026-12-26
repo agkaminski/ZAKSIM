@@ -19,6 +19,12 @@ void z180_ioReset(struct z180 *cpu);
 void z180_ioTick(struct z180 *cpu, unsigned cycles);
 uint8_t z180_ioRead(struct z180 *cpu, unsigned reg);
 
+/* Pass the time of a bus cycle. DMAC looks at DREQ in the middle of it. */
+void z180_busTick(struct z180 *cpu, unsigned cycles);
+
+/* DMAC samples DREQ */
+void z180_sampleDreq(struct z180 *cpu);
+
 /* Transfer bytes, if there is a request. Called after each machine cycle of the CPU. */
 void z180_dma(struct z180 *cpu);
 
