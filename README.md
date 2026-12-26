@@ -205,12 +205,6 @@ What decides if it works is time, so it's simulated in the resolution of nanosec
 
 ## Differences from the hardware
 
-ZAK181 is simulated as if errors of its revision E were fixed:
-
-- I/O devices are at addresses given in its README. In the schematic the address lines A5-A7
-  of the decoder U8 (74HC138) are in the reversed order.
-- DCD0 is active. In the schematic it isn't connected, in ZAK180 it's tied to the ground.
-
 Simplifications and things that documents don't specify:
 
 - Access to the video memory while the picture is drawn doesn't disturb the picture.
